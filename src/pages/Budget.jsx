@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { fmt } from '../utils/format';
+import { fmt, getCatInfo } from '../utils/format';
+import { currentYm } from '../utils/recurring';
 
 function barColor(pct) {
   return pct >= 100 ? 'var(--red)' : pct >= 80 ? 'var(--yellow)' : 'var(--green)';
@@ -109,6 +110,97 @@ function BudgetedRow({ cat, spent, onEdit }) {
   );
 }
 
+// ── Fijos mensuales ────────────────────────────────────
+function RuleEditModal({ rule, onClose }) {
+  const { updateRule, endRule } = useApp();
+  const [desc, setDesc]     = useState(rule.desc);
+  const [amount, setAmount] = useState(String(rule.amount));
+  const [day, setDay]       = useState(String(rule.day));
+
+  function save() {
+    const n = parseFloat(amount);
+    const d = parseInt(day, 10);
+    if (!desc.trim() || !(n > 0) || !(d >= 1 && d <= 31)) return;
+    updateRule(rule.id, { desc: desc.trim(), amount: n, day: d });
+    onClose();
+  }
+
+  function remove() {
+    if (!confirm('¿Quitar este fijo? Deja de salir desde este mes. Lo ya pagado o cobrado se queda.')) return;
+    endRule(rule.id);
+    onClose();
+  }
+
+  return (
+    <div className="modal-bg open" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal">
+        <h2>🔁 Fijo mensual</h2>
+        <div className="form-group">
+          <label>Descripción</label>
+          <input type="text" value={desc} onChange={e => setDesc(e.target.value)} />
+        </div>
+        <div className="form-row">
+          <div className="form-group">
+            <label>Monto ($)</label>
+            <input type="number" value={amount} onChange={e => setAmount(e.target.value)} min="0" step="0.01" />
+          </div>
+          <div className="form-group">
+            <label>Día del mes</label>
+            <input type="number" value={day} onChange={e => setDay(e.target.value)} min="1" max="31" />
+          </div>
+        </div>
+        <p style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 10 }}>El cambio aplica a los pendientes de este mes en adelante.</p>
+        <div className="modal-actions">
+          <button className="btn-cancel" style={{ color: 'var(--red)' }} onClick={remove}>Quitar fijo</button>
+          <button className="btn-save" onClick={save}>Guardar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FixedPanel() {
+  const { rules, categories } = useApp();
+  const [editing, setEditing] = useState(null);
+  const ym = currentYm();
+  const active = rules.filter(r => !r.end || r.end >= ym).sort((a, b) => a.day - b.day);
+  const inc = active.filter(r => r.type === 'income').reduce((s, r) => s + Number(r.amount), 0);
+  const exp = active.filter(r => r.type === 'expense').reduce((s, r) => s + Number(r.amount), 0);
+
+  return (
+    <div className="panel" style={{ marginBottom: 16 }}>
+      <div className="panel-title">🔁 Fijos mensuales</div>
+      {active.length === 0 && (
+        <p style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
+          Al anotar un gasto o ingreso, márcalo como “Fijo mensual” y saldrá solo cada mes como pendiente.
+        </p>
+      )}
+      {active.map(r => {
+        const { icon, color } = getCatInfo(categories, r.cat);
+        return (
+          <div key={r.id} onClick={() => setEditing(r)} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
+            <div style={{ width: 32, height: 32, borderRadius: '50%', background: `${color}22`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 16, flexShrink: 0 }}>{icon}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>{r.desc}</div>
+              <div style={{ fontSize: 11, color: 'var(--muted)' }}>Día {r.day} · {r.cat}</div>
+            </div>
+            <div style={{ fontWeight: 700, color: r.type === 'income' ? 'var(--green)' : 'var(--red)' }}>
+              {r.type === 'income' ? '+' : '-'}{fmt(Number(r.amount))}
+            </div>
+          </div>
+        );
+      })}
+      {active.length > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 10, fontSize: 13 }}>
+          <span style={{ color: 'var(--muted)' }}>Ingresos <b style={{ color: 'var(--green)' }}>{fmt(inc)}</b> · Gastos <b style={{ color: 'var(--red)' }}>{fmt(exp)}</b></span>
+          <span style={{ fontWeight: 800, color: inc - exp >= 0 ? 'var(--green)' : 'var(--red)' }}>{inc - exp >= 0 ? '' : '-'}{fmt(Math.abs(inc - exp))}</span>
+        </div>
+      )}
+      {editing && <RuleEditModal rule={editing} onClose={() => setEditing(null)} />}
+    </div>
+  );
+}
+
 // ── Main component ─────────────────────────────────────
 export default function Budget() {
   const { categories, transactions, viewYear, viewMonth, updateCategory } = useApp();
@@ -192,6 +284,8 @@ export default function Budget() {
           </p>
         )}
       </div>
+
+      <FixedPanel />
 
       {/* ── Categorías presupuestadas ── */}
       {budgeted.length > 0 && (

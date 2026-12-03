@@ -133,12 +133,16 @@ export default function AppHeader({ onQuickOpen, onNavigate }) {
     return ty === viewYear && (tm - 1) === viewMonth;
   });
 
-  const income  = monthTxs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const expense = monthTxs.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  // Saldo = solo lo cobrado y pagado; lo pendiente se muestra aparte
+  const sum = (list, type, pending) => list.filter(t => t.type === type && (t.status === 'pending') === pending).reduce((s, t) => s + t.amount, 0);
+  const income    = sum(monthTxs, 'income', false);
+  const expense   = sum(monthTxs, 'expense', false);
+  const porCobrar = sum(monthTxs, 'income', true);
+  const porPagar  = sum(monthTxs, 'expense', true);
   const balance = income - expense;
 
-  const allIncome  = transactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const allExpense = transactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const allIncome  = sum(transactions, 'income', false);
+  const allExpense = sum(transactions, 'expense', false);
   const totalBalance = allIncome - allExpense;
   const balClass  = totalBalance > 0 ? 'green' : totalBalance < 0 ? 'red' : 'accent';
   const balClass2 = balance > 0 ? 'green' : balance < 0 ? 'red' : 'accent';
@@ -236,6 +240,7 @@ export default function AppHeader({ onQuickOpen, onNavigate }) {
         <div className="metric-item">
           <div className="metric-label">Gastos</div>
           <div className="metric-value red">{fmt(expense)}</div>
+          {porPagar > 0 && <div style={{ fontSize: 10, color: 'var(--red)', marginTop: 2, fontWeight: 600 }}>por pagar {fmt(porPagar)}</div>}
         </div>
         <div className="metric-item">
           <div className="metric-label">Disponible</div>
@@ -244,6 +249,7 @@ export default function AppHeader({ onQuickOpen, onNavigate }) {
         <div className="metric-item">
           <div className="metric-label">Ingresos</div>
           <div className="metric-value green">{fmt(income)}</div>
+          {porCobrar > 0 && <div style={{ fontSize: 10, color: 'var(--red)', marginTop: 2, fontWeight: 600 }}>por cobrar {fmt(porCobrar)}</div>}
         </div>
       </div>
 

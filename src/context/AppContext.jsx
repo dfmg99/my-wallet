@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { DEFAULT_CATEGORIES, normEmail } from '../utils/format';
+import { withRecurring, currentYm, addMonths, ymOf } from '../utils/recurring';
 
 // Todo se guarda en este dispositivo (localStorage); cada usuario es un correo con su PIN cifrado.
 const STORE_KEY    = 'mywallet_local';
@@ -52,18 +53,18 @@ export function AppProvider({ children }) {
   const [currentUser, setCurrentUser]   = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [categories, setCategories]     = useState([]);
+  const [rules, setRules]               = useState([]); // fijos mensuales
   const loading = false;
 
   const [viewYear, setViewYear]   = useState(new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(new Date().getMonth());
   const changeMonth = useCallback((delta) => {
-    setViewMonth(prev => {
-      let m = prev + delta;
-      if (m > 11) { setViewYear(y => y + 1); return 0; }
-      if (m < 0)  { setViewYear(y => y - 1); return 11; }
-      return m;
-    });
-  }, []);
+    const d = new Date(viewYear, viewMonth + delta, 1);
+    setViewYear(d.getFullYear()); setViewMonth(d.getMonth());
+    // Al ir a un mes futuro, que aparezcan sus fijos pendientes
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (ym > currentYm()) setTransactions(prev => withRecurring(prev, rules, ym, newId));
+  }, [viewYear, viewMonth, rules]);
 
   const [theme, setTheme] = useState(() => {
     const t = localStorage.getItem('mywallet_theme') || 'dark';
@@ -86,12 +87,12 @@ export function AppProvider({ children }) {
   // Guardar cada cambio del usuario con sesión abierta
   useEffect(() => {
     if (!currentUser) return;
-    accounts[currentUser.email] = { ...accounts[currentUser.email], user: currentUser, transactions, categories };
+    accounts[currentUser.email] = { ...accounts[currentUser.email], user: currentUser, transactions, categories, rules };
     writeStore(accounts);
-  }, [currentUser, transactions, categories]);
+  }, [currentUser, transactions, categories, rules]);
 
   const lock = useCallback(() => {
-    setCurrentUser(null); setTransactions([]); setCategories([]);
+    setCurrentUser(null); setTransactions([]); setCategories([]); setRules([]);
   }, []);
 
   // Pedir el PIN cada vez que se vuelve a abrir la app
@@ -126,7 +127,10 @@ export function AppProvider({ children }) {
       delete accounts['']; accounts[email] = acc; writeStore(accounts);
     }
     if (!acc || acc.user.pinHash !== h) return false;
-    setTransactions(acc.transactions || []); setCategories(fixCats(acc.categories, acc.user.id)); setCurrentUser(acc.user);
+    setRules(acc.rules || []);
+    setTransactions(withRecurring(acc.transactions || [], acc.rules, currentYm(), newId));
+    setCategories(fixCats(acc.categories, acc.user.id)); setCurrentUser(acc.user);
+    const now = new Date(); setViewYear(now.getFullYear()); setViewMonth(now.getMonth());
     return true;
   }, []);
 
@@ -147,13 +151,44 @@ export function AppProvider({ children }) {
   }, [remembered, setRemembered, lock]);
 
   // ── Transactions ──────────────────────────────────────
-  const addTransaction = useCallback(async (tx) => {
+  // recurring: true → también crea el fijo mensual (y sus meses siguientes salen solos como pendientes)
+  const addTransaction = useCallback(async ({ recurring, ...tx }) => {
     const newTx = { status: 'done', method: '', ...tx, id: newId(), userId: currentUser.id, amount: Number(tx.amount) };
+    if (recurring) {
+      const rule = { id: newId(), type: newTx.type, desc: newTx.desc, amount: newTx.amount, cat: newTx.cat, day: Number(newTx.date.slice(8, 10)), start: ymOf(newTx.date), end: null, skip: [] };
+      newTx.ruleId = rule.id; newTx.month = rule.start;
+      setRules(prev => [...prev, rule]);
+    }
     setTransactions(prev => [newTx, ...prev]);
   }, [currentUser]);
 
+  // Borrar un movimiento de un fijo = omitir ese mes (que no vuelva a aparecer)
   const deleteTransaction = useCallback(async (id) => {
+    const tx = transactions.find(t => t.id === id);
+    if (tx?.ruleId) setRules(prev => prev.map(r => (r.id === tx.ruleId ? { ...r, skip: [...(r.skip || []), tx.month] } : r)));
     setTransactions(prev => prev.filter(t => t.id !== id));
+  }, [transactions]);
+
+  const toggleStatus = useCallback((id) => {
+    setTransactions(prev => prev.map(t => (t.id === id ? { ...t, status: t.status === 'pending' ? 'done' : 'pending' } : t)));
+  }, []);
+
+  // ── Fijos ─────────────────────────────────────────────
+  const updateRule = useCallback((id, changes) => {
+    setRules(prev => prev.map(r => (r.id === id ? { ...r, ...changes } : r)));
+    // Los pendientes de este mes en adelante toman el nuevo monto/descripción
+    const ym = currentYm();
+    setTransactions(prev => prev.map(t => (t.ruleId === id && t.status === 'pending' && t.month >= ym
+      ? { ...t, ...('amount' in changes ? { amount: Number(changes.amount) } : {}), ...('desc' in changes ? { desc: changes.desc } : {}), ...('cat' in changes ? { cat: changes.cat } : {}) }
+      : t)));
+  }, []);
+
+  // Quitar un fijo: deja de salir desde este mes; lo ya pagado/cobrado se conserva
+  const endRule = useCallback((id) => {
+    const ym = currentYm();
+    const end = addMonths(ym, -1);
+    setRules(prev => prev.flatMap(r => (r.id !== id ? [r] : r.start > end ? [] : [{ ...r, end }])));
+    setTransactions(prev => prev.filter(t => !(t.ruleId === id && t.status === 'pending' && t.month >= ym)));
   }, []);
 
   const updateTransaction = useCallback(async (id, changes) => {
@@ -176,9 +211,9 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      currentUser, transactions, categories, loading,
+      currentUser, transactions, categories, rules, loading,
       register, unlock, hasAccount, hasAnyAccount, remembered, setRemembered, logout, updateUser, deleteUser,
-      addTransaction, deleteTransaction, updateTransaction,
+      addTransaction, deleteTransaction, updateTransaction, toggleStatus, updateRule, endRule,
       addCategory, updateCategory, deleteCategory,
       theme, toggleTheme,
       viewYear, viewMonth, changeMonth,

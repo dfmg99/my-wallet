@@ -6,7 +6,7 @@ const today = () => new Date().toISOString().split('T')[0];
 export default function TransactionModal({ open, onClose }) {
   const { addTransaction, categories } = useApp();
   const defaultCat = categories[0]?.name || '';
-  const [form, setForm] = useState({ desc: '', amount: '', type: 'expense', cat: defaultCat, date: today(), method: '' });
+  const [form, setForm] = useState({ desc: '', amount: '', type: 'expense', cat: defaultCat, date: today(), method: '', status: 'done', recurring: false });
 
   function set(field, val) { setForm(prev => ({ ...prev, [field]: val })); }
 
@@ -28,8 +28,8 @@ export default function TransactionModal({ open, onClose }) {
       return;
     }
     const cat = form.cat || (relevantCats[0]?.name ?? 'Otros');
-    await addTransaction({ desc, amount, type: form.type, cat, date: form.date, status: 'done', method: form.method });
-    setForm({ desc: '', amount: '', type: 'expense', cat, date: today(), method: '' });
+    await addTransaction({ desc, amount, type: form.type, cat, date: form.date, status: form.status, method: form.method, recurring: form.recurring });
+    setForm({ desc: '', amount: '', type: 'expense', cat, date: today(), method: '', status: 'done', recurring: false });
     onClose();
   }
 
@@ -68,6 +68,22 @@ export default function TransactionModal({ open, onClose }) {
           <div className="form-group">
             <label>Fecha</label>
             <input type="date" value={form.date} onChange={e => set('date', e.target.value)} />
+          </div>
+        </div>
+        <div className="form-row">
+          <div className="form-group">
+            <label>Estado</label>
+            <select value={form.status} onChange={e => set('status', e.target.value)}>
+              <option value="done">{form.type === 'income' ? 'Cobrado' : 'Pagado'}</option>
+              <option value="pending">{form.type === 'income' ? 'Me deben (por cobrar)' : 'Por pagar'}</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label>Frecuencia</label>
+            <select value={form.recurring ? 'fixed' : 'once'} onChange={e => set('recurring', e.target.value === 'fixed')}>
+              <option value="once">Ocasional</option>
+              <option value="fixed">Fijo mensual</option>
+            </select>
           </div>
         </div>
         <div className="form-group">

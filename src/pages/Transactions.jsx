@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { getCatInfo, fmt, MONTHS } from '../utils/format';
+import { currentYm } from '../utils/recurring';
 
 // ── Helpers ────────────────────────────────────────────
 function groupByDate(txs) {
@@ -91,6 +92,7 @@ function EditModal({ tx, onClose }) {
     cat:    tx.cat,
     date:   tx.date,
     method: tx.method || '',
+    status: tx.status === 'pending' ? 'pending' : 'done',
   });
 
   function set(f, v) { setForm(p => ({ ...p, [f]: v })); }
@@ -99,7 +101,7 @@ function EditModal({ tx, onClose }) {
     const desc   = form.desc.trim();
     const amount = parseFloat(form.amount);
     if (!desc || !amount || amount <= 0 || !form.date) return;
-    await updateTransaction(tx.id, { desc, amount, type: form.type, cat: form.cat, date: form.date, method: form.method });
+    await updateTransaction(tx.id, { desc, amount, type: form.type, cat: form.cat, date: form.date, method: form.method, status: form.status });
     onClose();
   }
 
@@ -136,16 +138,26 @@ function EditModal({ tx, onClose }) {
             <input type="date" value={form.date} onChange={e => set('date', e.target.value)} />
           </div>
         </div>
-        <div className="form-group">
-          <label>Método de pago <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(opcional)</span></label>
-          <select value={form.method} onChange={e => set('method', e.target.value)}>
-            <option value="">— Seleccionar —</option>
-            <option value="Efectivo">Efectivo</option>
-            <option value="Tarjeta débito">Tarjeta débito</option>
-            <option value="Tarjeta crédito">Tarjeta crédito</option>
-            <option value="Transferencia">Transferencia</option>
-          </select>
+        <div className="form-row">
+          <div className="form-group">
+            <label>Estado</label>
+            <select value={form.status} onChange={e => set('status', e.target.value)}>
+              <option value="done">{form.type === 'income' ? 'Cobrado' : 'Pagado'}</option>
+              <option value="pending">{form.type === 'income' ? 'Me deben (por cobrar)' : 'Por pagar'}</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label>Método de pago <span style={{ color: 'var(--muted)', fontWeight: 400 }}>(opcional)</span></label>
+            <select value={form.method} onChange={e => set('method', e.target.value)}>
+              <option value="">— Seleccionar —</option>
+              <option value="Efectivo">Efectivo</option>
+              <option value="Tarjeta débito">Tarjeta débito</option>
+              <option value="Tarjeta crédito">Tarjeta crédito</option>
+              <option value="Transferencia">Transferencia</option>
+            </select>
+          </div>
         </div>
+        {tx.ruleId && <p style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 10 }}>🔁 Es un fijo mensual: el cambio aplica solo a este mes. Para todos los meses, cámbialo en Presupuesto → Fijos mensuales.</p>}
         <div className="modal-actions">
           <button className="btn-cancel" onClick={onClose}>Cancelar</button>
           <button className="btn-save" onClick={save}>Guardar</button>
@@ -157,7 +169,7 @@ function EditModal({ tx, onClose }) {
 
 // ── Main component ─────────────────────────────────────
 export default function Transactions() {
-  const { transactions, categories, deleteTransaction } = useApp();
+  const { transactions, categories, deleteTransaction, updateTransaction, toggleStatus } = useApp();
   const [search, setSearch]         = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterCat, setFilterCat]   = useState('');
@@ -171,9 +183,14 @@ export default function Transactions() {
   const filtered = useMemo(() => {
     const range = datePeriod && datePeriod !== 'custom' ? getRange(datePeriod) : null;
 
+    const thisYm = currentYm();
     return transactions.filter(t => {
+      // Fijos de meses que aún no llegan: se ven al navegar a ese mes, no en esta lista
+      if (t.ruleId && t.status === 'pending' && t.month > thisYm) return false;
       if (search     && !t.desc.toLowerCase().includes(search.toLowerCase())) return false;
-      if (filterType && t.type !== filterType) return false;
+      if (filterType === 'owed') { if (t.type !== 'income' || t.status !== 'pending') return false; }
+      else if (filterType === 'owe') { if (t.type !== 'expense' || t.status !== 'pending') return false; }
+      else if (filterType && t.type !== filterType) return false;
       if (filterCat  && t.cat  !== filterCat)  return false;
       if (range) {
         if (t.date < range.from || t.date > range.to) return false;
@@ -223,6 +240,8 @@ export default function Transactions() {
           <option value="">Todos</option>
           <option value="income">Ingresos</option>
           <option value="expense">Gastos</option>
+          <option value="owed">Me deben</option>
+          <option value="owe">Debo</option>
         </select>
         <select className="filter-select" value={filterCat} onChange={e => setFilterCat(e.target.value)}>
           <option value="">Categorías</option>
@@ -259,6 +278,27 @@ export default function Transactions() {
         </div>
       )}
 
+      {/* Me deben / Debo: total por persona */}
+      {(filterType === 'owed' || filterType === 'owe') && filtered.length > 0 && (() => {
+        const byName = {};
+        filtered.forEach(t => { byName[t.desc] = (byName[t.desc] || 0) + t.amount; });
+        const rows = Object.entries(byName).sort((a, b) => b[1] - a[1]);
+        const total = rows.reduce((s, r) => s + r[1], 0);
+        return (
+          <div className="panel" style={{ marginBottom: 14 }}>
+            <div className="panel-title">{filterType === 'owed' ? 'Me deben' : 'Debo'}</div>
+            {rows.map(([name, v]) => (
+              <div key={name} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)', fontSize: 14 }}>
+                <span>{name}</span><span style={{ color: 'var(--red)', fontWeight: 700 }}>{fmt(v)}</span>
+              </div>
+            ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 10, fontSize: 14, fontWeight: 800 }}>
+              <span>Total</span><span style={{ color: 'var(--red)' }}>{fmt(total)}</span>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Empty state */}
       {groups.length === 0 && (
         <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--muted)' }}>
@@ -269,7 +309,7 @@ export default function Transactions() {
 
       {/* Transaction groups */}
       {groups.map(([date, txs]) => {
-        const dayTotal = txs.reduce((s, t) => t.type === 'income' ? s + t.amount : s - t.amount, 0);
+        const dayTotal = txs.filter(t => t.status !== 'pending').reduce((s, t) => t.type === 'income' ? s + t.amount : s - t.amount, 0);
         return (
           <div key={date} className="tx-date-group">
             <div className="tx-date-header" style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -288,6 +328,16 @@ export default function Transactions() {
                     <div className="tx-list-desc">{t.desc}</div>
                     <div className="tx-list-meta" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span>{t.cat}</span>
+                      {t.ruleId && <span>🔁 Fijo</span>}
+                      {t.status === 'pending' && (
+                        <button
+                          onClick={() => toggleStatus(t.id)}
+                          title={t.type === 'income' ? 'Toca cuando te paguen' : 'Toca cuando pagues'}
+                          style={{ background: 'var(--red)22', color: 'var(--red)', border: '1px solid var(--red)55', borderRadius: 20, padding: '1px 8px', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+                        >
+                          ⏳ {t.type === 'income' ? 'Me debe · Cobrar' : 'Por pagar · Pagar'}
+                        </button>
+                      )}
                       {changeDateId === t.id && (
                         <input
                           type="date"
@@ -312,7 +362,7 @@ export default function Transactions() {
                   </div>
                   <div className="tx-list-right" style={{ position: 'relative' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <div className={`tx-list-amount ${t.type === 'income' ? 'pos' : 'neg'}`}>
+                      <div className={`tx-list-amount ${t.type === 'income' && t.status !== 'pending' ? 'pos' : 'neg'}`}>
                         {t.type === 'income' ? '+' : '-'}{fmt(t.amount)}
                       </div>
                       <button

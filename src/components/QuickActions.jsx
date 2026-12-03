@@ -1,7 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { parseQuick } from '../utils/parse';
 
 const today = () => new Date().toISOString().split('T')[0];
+
+const pill = active => ({
+  flex: 1, padding: '7px 0', borderRadius: 20, fontSize: 12, fontWeight: 600,
+  border: '1px solid var(--border)', cursor: 'pointer',
+  background: active ? 'var(--accent)' : 'var(--surface2)',
+  color: active ? '#fff' : 'var(--muted)',
+});
 
 const inp = {
   background: 'var(--surface2)',
@@ -15,17 +23,20 @@ const inp = {
 };
 
 export default function QuickActions({ panel, onClose, onOpenFull }) {
-  const { addTransaction, categories } = useApp();
+  const { addTransaction, categories, transactions } = useApp();
   const [desc, setDesc]     = useState('');
   const [amount, setAmount] = useState('');
   const [cat, setCat]       = useState('');
   const [date, setDate]     = useState(today());
   const [err, setErr]       = useState('');
+  const [pending, setPending] = useState(false);
+  const [fixed, setFixed]     = useState(false);
+  const [parsed, setParsed]   = useState(null); // lo que se entendió al escribir "super 25"
 
   // Reset form whenever the panel opens, filtering categories by type
   useEffect(() => {
     if (panel) {
-      setDesc(''); setAmount(''); setErr('');
+      setDesc(''); setAmount(''); setErr(''); setPending(false); setFixed(false); setParsed(null);
       const relevant = categories.filter(c => panel === 'income' ? c.type === 'income' : c.type !== 'income');
       setCat(relevant[0]?.name || '');
       setDate(today());
@@ -63,6 +74,23 @@ export default function QuickActions({ panel, onClose, onOpenFull }) {
     };
   }, [panel]);
 
+  // Escribir rápido: "super 25", "Juan me debe 300", "luz 60 fijo" llena monto, categoría y estado
+  function changeDesc(value) {
+    setDesc(value);
+    const p = parseQuick(value, { history: transactions });
+    if (p?.valid) {
+      setAmount(String(p.amount));
+      const relevant = categories.filter(c => panel === 'income' ? c.type === 'income' : c.type !== 'income');
+      if (relevant.some(c => c.name === p.cat)) setCat(p.cat);
+      setPending(p.status === 'pending');
+      setFixed(p.recurring);
+      if (/\b(ayer|hoy)\b|\d{1,2}\/\d{1,2}/i.test(value)) setDate(p.date);
+      setParsed(p);
+    } else if (parsed) {
+      setAmount(''); setParsed(null);
+    }
+  }
+
   async function submit(e) {
     e.preventDefault();
     const a = parseFloat(amount);
@@ -78,12 +106,13 @@ export default function QuickActions({ panel, onClose, onOpenFull }) {
     setErr('');
     try {
       await addTransaction({
-        desc:   desc.trim() || (panel === 'income' ? 'Ingreso' : 'Gasto'),
+        desc:   (parsed && Number(amount) === parsed.amount ? parsed.desc : desc.trim()) || (panel === 'income' ? 'Ingreso' : 'Gasto'),
         amount: a,
         type:   panel,
         cat:    selectedCat,
         date:   date || today(),
-        status: 'done',
+        status: pending ? 'pending' : 'done',
+        recurring: fixed,
       });
       onClose();
     } catch (error) {
@@ -114,8 +143,8 @@ export default function QuickActions({ panel, onClose, onOpenFull }) {
           <input
             type="text"
             value={desc}
-            onChange={e => setDesc(e.target.value)}
-            placeholder="Descripción (opcional)"
+            onChange={e => changeDesc(e.target.value)}
+            placeholder={isIncome ? 'Ej: Juan 300 · Juan me debe 300' : 'Ej: super 25 · luz 60 fijo'}
             autoFocus
             style={inp}
             onFocus={e => e.target.style.borderColor = 'var(--accent)'}
@@ -151,6 +180,14 @@ export default function QuickActions({ panel, onClose, onOpenFull }) {
               onFocus={e => e.target.style.borderColor = 'var(--accent)'}
               onBlur={e => e.target.style.borderColor = 'var(--border)'}
             />
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" style={pill(!pending)} onClick={() => setPending(false)}>{isIncome ? '✓ Cobrado' : '✓ Pagado'}</button>
+            <button type="button" style={pill(pending)} onClick={() => setPending(true)}>{isIncome ? '⏳ Me deben' : '⏳ Por pagar'}</button>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" style={pill(!fixed)} onClick={() => setFixed(false)}>Ocasional</button>
+            <button type="button" style={pill(fixed)} onClick={() => setFixed(true)}>🔁 Fijo mensual</button>
           </div>
           {err && (
             <div style={{ fontSize: 12, color: 'var(--red)', background: 'var(--red)18', border: '1px solid var(--red)44', borderRadius: 8, padding: '7px 10px' }}>
