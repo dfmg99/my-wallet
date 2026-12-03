@@ -9,7 +9,7 @@ const inp = {
   fontSize: 16, outline: 'none', boxSizing: 'border-box',
 };
 
-const linkBtn = { background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 13, padding: 4, whiteSpace: 'nowrap' };
+const linkBtn = { background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 13, padding: 4 };
 const isEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim());
 
 // Como la banca en línea: correo (se puede recordar) → PIN.
@@ -67,7 +67,7 @@ export default function LoginPage() {
         footer={
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             <button type="button" onClick={() => { setRemembered(''); setEmail(''); go('email'); }} style={linkBtn}>Cambiar usuario</button>
-            <button type="button" onClick={forgot} style={linkBtn}>Olvidé mi PIN</button>
+            <button type="button" onClick={forgot} style={linkBtn}>¿Olvidaste tu PIN?</button>
           </div>
         }
       />

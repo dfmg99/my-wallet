@@ -41,7 +41,7 @@ export default function PINEntry({ name, title = 'Ingresa tu PIN', errorText = '
       autoFocus
     >
       <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 20, padding: '36px 32px', width: 300, maxWidth: '100%', textAlign: 'center' }}>
-        <div style={{ width: 52, height: 52, background: 'var(--accent)', color: 'var(--surface)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 20, margin: '0 auto 12px' }}>
+        <div style={{ width: 52, height: 52, background: 'var(--accent)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 20, margin: '0 auto 12px' }}>
           {(name || '?').charAt(0).toUpperCase()}
         </div>
         <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 4, overflowWrap: 'anywhere' }}>{name}</div>
