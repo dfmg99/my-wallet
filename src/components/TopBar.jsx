@@ -21,7 +21,7 @@ export default function TopBar({ title, subtitle, children }) {
         </button>
         <div
           className="avatar"
-          title={`${currentUser?.name} — Cerrar sesión`}
+          title={`${currentUser?.name} — Bloquear`}
           onClick={logout}
           style={{ cursor: 'pointer' }}
         >

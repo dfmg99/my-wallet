@@ -2,7 +2,8 @@ import { useState } from 'react';
 
 const PAD = ['1','2','3','4','5','6','7','8','9',null,'0','⌫'];
 
-export default function PINEntry({ user, onSuccess, onCancel }) {
+// onComplete(pin) devuelve true si el PIN sirve; si no, se sacude y se borra.
+export default function PINEntry({ name, title = 'Ingresa tu PIN', errorText = 'PIN incorrecto', onComplete, footer }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
 
@@ -18,9 +19,9 @@ export default function PINEntry({ user, onSuccess, onCancel }) {
     setPin(p => p.slice(0, -1));
   }
 
-  function verify(p) {
-    if (p === String(user.pin)) {
-      onSuccess(user);
+  async function verify(p) {
+    if (await onComplete(p)) {
+      setPin('');
     } else {
       setError(true);
       setTimeout(() => { setPin(''); setError(false); }, 700);
@@ -39,12 +40,12 @@ export default function PINEntry({ user, onSuccess, onCancel }) {
       tabIndex={0}
       autoFocus
     >
-      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 20, padding: '36px 32px', width: 300, textAlign: 'center' }}>
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 20, padding: '36px 32px', width: 300, maxWidth: '100%', textAlign: 'center' }}>
         <div style={{ width: 52, height: 52, background: 'var(--accent)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 20, margin: '0 auto 12px' }}>
-          {user.name.charAt(0).toUpperCase()}
+          {(name || '?').charAt(0).toUpperCase()}
         </div>
-        <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 4 }}>{user.name}</div>
-        <div style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 24 }}>Ingresa tu PIN</div>
+        <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 4 }}>{name}</div>
+        <div style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 24 }}>{title}</div>
 
         {/* Dots */}
         <div style={{
@@ -60,7 +61,7 @@ export default function PINEntry({ user, onSuccess, onCancel }) {
           ))}
         </div>
         <div style={{ height: 20, marginBottom: 16, fontSize: 12, color: 'var(--red)' }}>
-          {error ? 'PIN incorrecto' : ''}
+          {error ? errorText : ''}
         </div>
 
         {/* Number pad */}
@@ -91,12 +92,7 @@ export default function PINEntry({ user, onSuccess, onCancel }) {
           )}
         </div>
 
-        <button
-          onClick={onCancel}
-          style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', fontSize: 13 }}
-        >
-          ← Volver
-        </button>
+        {footer}
       </div>
     </div>
   );

@@ -25,8 +25,8 @@ export default function BottomNav({ currentPage, onNavigate, onLogout }) {
       <div className="nav-spacer" />
 
       <button className="nav-logout-btn" onClick={onLogout}>
-        <span style={{ fontSize: 18 }}>🚪</span>
-        Cerrar sesión
+        <span style={{ fontSize: 18 }}>🔒</span>
+        Bloquear
       </button>
     </nav>
   );

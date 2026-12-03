@@ -210,7 +210,7 @@ export default function AppHeader({ onQuickOpen, onNavigate }) {
 
                 {menuItem('✏️', 'Editar perfil', () => setProfileOpen(true))}
                 <div style={{ height: 1, background: 'var(--border)', margin: '2px 0' }} />
-                {menuItem('🚪', 'Cerrar sesión', logout, 'var(--red)')}
+                {menuItem('🔒', 'Bloquear', logout, 'var(--red)')}
               </div>
             )}
           </div>

@@ -1,18 +1,36 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { supabase, dbToTx, txToDb, dbToCat, catToDb } from '../supabase';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { DEFAULT_CATEGORIES } from '../utils/format';
+
+// Todo se guarda en este dispositivo (localStorage); el PIN se guarda cifrado.
+const STORE_KEY = 'mywallet_local';
+
+function readStore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (d?.user) return { user: d.user, transactions: d.transactions || [], categories: d.categories || [] };
+  } catch { /* datos dañados o sin acceso: empezar vacío */ }
+  return { user: null, transactions: [], categories: [] };
+}
+
+function writeStore(d) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch { /* sin espacio o sin acceso */ }
+}
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+async function hashPin(pin) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mywallet:' + pin));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
   const [currentUser, setCurrentUser]   = useState(null);
-  const [transactions, setTransactions] = useState([]);
-  const [categories, setCategories]     = useState([]);
-  const [loading, setLoading]           = useState(true);
-
-  // Track locally-mutated IDs to skip duplicate realtime events
-  const pendingTx  = useRef(new Set());
-  const pendingCat = useRef(new Set());
+  const [stored] = useState(readStore);
+  const [transactions, setTransactions] = useState(stored.transactions);
+  const [categories, setCategories]     = useState(stored.categories);
+  const loading = false;
 
   const [viewYear, setViewYear]   = useState(new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(new Date().getMonth());
@@ -36,196 +54,81 @@ export function AppProvider({ children }) {
     setTheme(next); localStorage.setItem('mywallet_theme', next);
   }, [theme]);
 
-  // ── Data loaders ──────────────────────────────────────
-  const loadTransactions = useCallback(async (userId) => {
-    const { data, error } = await supabase
-      .from('transactions').select('*').eq('user_id', userId)
-      .order('created_at', { ascending: false });
-    if (!error) setTransactions((data || []).map(dbToTx));
-  }, []);
+  // ── Datos guardados en este dispositivo ─────────────
+  const [account, setAccount] = useState(stored.user); // usuario guardado (exista o no sesión abierta)
 
-  const loadCategories = useCallback(async (userId) => {
-    const { data, error } = await supabase
-      .from('categories').select('*').eq('user_id', userId);
-    if (error) return;
-
-    const cats = (data || []).map(dbToCat);
-
-    // Remove stale defaults no longer in DEFAULT_CATEGORIES
-    const validNames = new Set(DEFAULT_CATEGORIES.map(c => c.name));
-    const staleIds   = cats.filter(c => c.isDefault && !validNames.has(c.name)).map(c => c.id);
-    if (staleIds.length > 0) {
-      await supabase.from('categories').delete().in('id', staleIds);
-    }
-
-    setCategories(cats.filter(c => !staleIds.includes(c.id)));
-  }, []);
-
-  // ── Realtime subscriptions ────────────────────────────
-  const setupRealtime = useCallback((userId) => {
-    const channel = supabase
-      .channel(`user-${userId}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'transactions', filter: `user_id=eq.${userId}` }, ({ new: row }) => {
-        if (pendingTx.current.delete(row.id)) return;
-        setTransactions(prev => prev.find(t => t.id === row.id) ? prev : [dbToTx(row), ...prev]);
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'transactions', filter: `user_id=eq.${userId}` }, ({ new: row }) => {
-        if (pendingTx.current.has(row.id)) return;
-        setTransactions(prev => prev.map(t => t.id === row.id ? dbToTx(row) : t));
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'transactions', filter: `user_id=eq.${userId}` }, ({ old: row }) => {
-        setTransactions(prev => prev.filter(t => t.id !== row.id));
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'categories', filter: `user_id=eq.${userId}` }, ({ new: row }) => {
-        if (pendingCat.current.delete(row.id)) return;
-        setCategories(prev => prev.find(c => c.id === row.id) ? prev : [...prev, dbToCat(row)]);
-      })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'categories', filter: `user_id=eq.${userId}` }, ({ new: row }) => {
-        if (pendingCat.current.has(row.id)) return;
-        setCategories(prev => prev.map(c => c.id === row.id ? dbToCat(row) : c));
-      })
-      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'categories', filter: `user_id=eq.${userId}` }, ({ old: row }) => {
-        setCategories(prev => prev.filter(c => c.id !== row.id));
-      })
-      .subscribe();
-
-    return () => supabase.removeChannel(channel);
-  }, []);
-
-  // ── Auth state listener ───────────────────────────────
+  // Guardar cada cambio
   useEffect(() => {
-    let cleanup = null;
+    if (account) writeStore({ user: account, transactions, categories });
+  }, [account, transactions, categories]);
 
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (session?.user) {
-        const u = session.user;
-        const profile = await supabase.from('profiles').select('name, avatar_color, bio').eq('id', u.id).single();
-        setCurrentUser({ id: u.id, email: u.email, name: profile.data?.name || u.email, avatarColor: profile.data?.avatar_color || '#6c63ff', bio: profile.data?.bio || '' });
-        await Promise.all([loadTransactions(u.id), loadCategories(u.id)]);
-        cleanup = setupRealtime(u.id);
-      }
-      setLoading(false);
-    });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session?.user) {
-        const u = session.user;
-        const profile = await supabase.from('profiles').select('name, avatar_color, bio').eq('id', u.id).single();
-        setCurrentUser({ id: u.id, email: u.email, name: profile.data?.name || u.email, avatarColor: profile.data?.avatar_color || '#6c63ff', bio: profile.data?.bio || '' });
-        await Promise.all([loadTransactions(u.id), loadCategories(u.id)]);
-        cleanup = setupRealtime(u.id);
-      } else if (event === 'SIGNED_OUT') {
-        setCurrentUser(null); setTransactions([]); setCategories([]);
-        if (cleanup) { cleanup(); cleanup = null; }
-      }
-    });
-
-    return () => {
-      subscription.unsubscribe();
-      if (cleanup) cleanup();
-    };
-  }, [loadTransactions, loadCategories, setupRealtime]);
-
-  // ── Auth actions ──────────────────────────────────────
-  const register = useCallback(async (name, email, password) => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: { data: { name } }, // stored in raw_user_meta_data for the DB trigger
-    });
-    if (error) throw new Error(error.message);
-    // Profile + default categories are created automatically by the Supabase DB trigger
+  // Pedir el PIN cada vez que se vuelve a abrir la app
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === 'hidden') setCurrentUser(null); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
   }, []);
 
-  const loginWithEmail = useCallback(async (email, password) => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      if (error.message.includes('Invalid login credentials')) throw new Error('Correo o contraseña incorrectos.');
-      throw new Error(error.message);
-    }
+  // ── Usuario y PIN ─────────────────────────────────────
+  const register = useCallback(async (name, pin) => {
+    const user = { id: newId(), name, email: '', avatarColor: '#6c63ff', bio: '', pinHash: await hashPin(pin) };
+    const cats = DEFAULT_CATEGORIES.map(c => ({ ...c, id: newId(), userId: user.id, budget: 0 }));
+    setAccount(user); setTransactions([]); setCategories(cats);
+    writeStore({ user, transactions: [], categories: cats });
+    setCurrentUser(user);
   }, []);
 
-  const logout = useCallback(async () => {
-    await supabase.auth.signOut();
-  }, []);
+  const unlock = useCallback(async (pin) => {
+    if (!account || (await hashPin(pin)) !== account.pinHash) return false;
+    setCurrentUser(account);
+    return true;
+  }, [account]);
+
+  const logout = useCallback(() => setCurrentUser(null), []);
 
   const updateUser = useCallback(async (changes) => {
-    if (changes.password) {
-      const { error } = await supabase.auth.updateUser({ password: changes.password });
-      if (error) throw new Error(error.message);
-    }
-    const profileChanges = {};
-    if (changes.name        !== undefined) profileChanges.name         = changes.name;
-    if (changes.avatarColor !== undefined) profileChanges.avatar_color = changes.avatarColor;
-    if (changes.bio         !== undefined) profileChanges.bio          = changes.bio;
-    if (Object.keys(profileChanges).length > 0) {
-      await supabase.from('profiles').update(profileChanges).eq('id', currentUser.id);
-    }
-    setCurrentUser(prev => ({ ...prev, ...changes }));
-  }, [currentUser]);
+    const next = { ...account, ...changes };
+    if (changes.pin) { next.pinHash = await hashPin(changes.pin); delete next.pin; }
+    setAccount(next); setCurrentUser(next);
+  }, [account]);
 
-  const deleteUser = useCallback(async () => {
-    const id = currentUser.id;
-    await supabase.from('transactions').delete().eq('user_id', id);
-    await supabase.from('categories').delete().eq('user_id', id);
-    await supabase.from('profiles').delete().eq('id', id);
-    await supabase.auth.signOut();
-  }, [currentUser]);
+  const deleteUser = useCallback(() => {
+    localStorage.removeItem(STORE_KEY);
+    setAccount(null); setCurrentUser(null); setTransactions([]); setCategories([]);
+  }, []);
 
   // ── Transactions ──────────────────────────────────────
   const addTransaction = useCallback(async (tx) => {
-    const { data, error } = await supabase
-      .from('transactions').insert(txToDb(tx, currentUser.id)).select().single();
-    if (error) throw error;
-    const newTx = dbToTx(data);
-    pendingTx.current.add(newTx.id);
+    const newTx = { status: 'done', method: '', ...tx, id: newId(), userId: currentUser.id, amount: Number(tx.amount) };
     setTransactions(prev => [newTx, ...prev]);
   }, [currentUser]);
 
   const deleteTransaction = useCallback(async (id) => {
-    await supabase.from('transactions').delete().eq('id', id);
     setTransactions(prev => prev.filter(t => t.id !== id));
   }, []);
 
   const updateTransaction = useCallback(async (id, changes) => {
-    const dbChanges = {};
-    const map = { desc: 'description', amount: 'amount', type: 'type', cat: 'cat', date: 'date', method: 'method', status: 'status' };
-    Object.keys(changes).forEach(k => { if (map[k]) dbChanges[map[k]] = changes[k]; });
-    pendingTx.current.add(id);
-    await supabase.from('transactions').update(dbChanges).eq('id', id);
     setTransactions(prev => prev.map(t => t.id === id ? { ...t, ...changes } : t));
-    setTimeout(() => pendingTx.current.delete(id), 2000);
   }, []);
 
   // ── Categories ────────────────────────────────────────
   const addCategory = useCallback(async (cat) => {
-    const { data, error } = await supabase
-      .from('categories').insert(catToDb(cat, currentUser.id)).select().single();
-    if (error) throw error;
-    const newCat = dbToCat(data);
-    pendingCat.current.add(newCat.id);
+    const newCat = { budget: 0, type: 'expense', isDefault: false, ...cat, id: newId(), userId: currentUser.id };
     setCategories(prev => [...prev, newCat]);
   }, [currentUser]);
 
   const updateCategory = useCallback(async (id, changes) => {
-    const dbChanges = {};
-    const map = { name: 'name', icon: 'icon', color: 'color', budget: 'budget', type: 'type', isDefault: 'is_default' };
-    Object.keys(changes).forEach(k => { if (map[k] !== undefined) dbChanges[map[k]] = changes[k]; });
-    pendingCat.current.add(id);
-    await supabase.from('categories').update(dbChanges).eq('id', id);
     setCategories(prev => prev.map(c => c.id === id ? { ...c, ...changes } : c));
-    setTimeout(() => pendingCat.current.delete(id), 2000);
   }, []);
 
   const deleteCategory = useCallback(async (id) => {
-    await supabase.from('categories').delete().eq('id', id);
     setCategories(prev => prev.filter(c => c.id !== id));
   }, []);
 
   return (
     <AppContext.Provider value={{
       currentUser, transactions, categories, loading,
-      register, loginWithEmail, logout, updateUser, deleteUser,
+      account, register, unlock, logout, updateUser, deleteUser,
       addTransaction, deleteTransaction, updateTransaction,
       addCategory, updateCategory, deleteCategory,
       theme, toggleTheme,
