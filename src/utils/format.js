@@ -44,3 +44,5 @@ export function fmtDate(d) {
   const [y, m, day] = d.split('-');
   return `${parseInt(day)} ${MONTHS_SHORT[parseInt(m) - 1]} ${y}`;
 }
+
+export const normEmail = e => e.trim().toLowerCase();

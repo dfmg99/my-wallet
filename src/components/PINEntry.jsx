@@ -44,7 +44,7 @@ export default function PINEntry({ name, title = 'Ingresa tu PIN', errorText = '
         <div style={{ width: 52, height: 52, background: 'var(--accent)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 20, margin: '0 auto 12px' }}>
           {(name || '?').charAt(0).toUpperCase()}
         </div>
-        <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 4 }}>{name}</div>
+        <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 4, overflowWrap: 'anywhere' }}>{name}</div>
         <div style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 24 }}>{title}</div>
 
         {/* Dots */}

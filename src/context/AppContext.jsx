@@ -1,19 +1,30 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { DEFAULT_CATEGORIES } from '../utils/format';
+import { DEFAULT_CATEGORIES, normEmail } from '../utils/format';
 
-// Todo se guarda en este dispositivo (localStorage); el PIN se guarda cifrado.
-const STORE_KEY = 'mywallet_local';
+// Todo se guarda en este dispositivo (localStorage); cada usuario es un correo con su PIN cifrado.
+const STORE_KEY    = 'mywallet_local';
+const REMEMBER_KEY = 'mywallet_email';
 
+// { [correo]: { user, transactions, categories } }. La versión anterior guardaba un solo usuario
+// sin correo: queda bajo '' hasta que alguien entra con su PIN y le asigna un correo.
 function readStore() {
   try {
     const d = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (d?.user) return { user: d.user, transactions: d.transactions || [], categories: d.categories || [] };
+    if (d?.accounts) return d.accounts;
+    if (d?.user) return { '': { user: d.user, transactions: d.transactions || [], categories: d.categories || [] } };
   } catch { /* datos dañados o sin acceso: empezar vacío */ }
-  return { user: null, transactions: [], categories: [] };
+  return {};
 }
 
-function writeStore(d) {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch { /* sin espacio o sin acceso */ }
+function writeStore(accounts) {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ accounts })); } catch { /* sin espacio o sin acceso */ }
+}
+
+// Usuarios guardados: se cargan una vez y se guardan con writeStore en cada cambio
+const accounts = readStore();
+
+function readRemembered() {
+  try { return localStorage.getItem(REMEMBER_KEY) || ''; } catch { return ''; }
 }
 
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -27,9 +38,8 @@ const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
   const [currentUser, setCurrentUser]   = useState(null);
-  const [stored] = useState(readStore);
-  const [transactions, setTransactions] = useState(stored.transactions);
-  const [categories, setCategories]     = useState(stored.categories);
+  const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories]     = useState([]);
   const loading = false;
 
   const [viewYear, setViewYear]   = useState(new Date().getFullYear());
@@ -55,47 +65,74 @@ export function AppProvider({ children }) {
   }, [theme]);
 
   // ── Datos guardados en este dispositivo ─────────────
-  const [account, setAccount] = useState(stored.user); // usuario guardado (exista o no sesión abierta)
+  const [remembered, setRememberedState] = useState(readRemembered);
+  const setRemembered = useCallback((email) => {
+    try { email ? localStorage.setItem(REMEMBER_KEY, email) : localStorage.removeItem(REMEMBER_KEY); } catch { /* sin acceso */ }
+    setRememberedState(email || '');
+  }, []);
 
-  // Guardar cada cambio
+  // Guardar cada cambio del usuario con sesión abierta
   useEffect(() => {
-    if (account) writeStore({ user: account, transactions, categories });
-  }, [account, transactions, categories]);
+    if (!currentUser) return;
+    accounts[currentUser.email] = { user: currentUser, transactions, categories };
+    writeStore(accounts);
+  }, [currentUser, transactions, categories]);
+
+  const lock = useCallback(() => {
+    setCurrentUser(null); setTransactions([]); setCategories([]);
+  }, []);
 
   // Pedir el PIN cada vez que se vuelve a abrir la app
   useEffect(() => {
-    const onHide = () => { if (document.visibilityState === 'hidden') setCurrentUser(null); };
+    const onHide = () => { if (document.visibilityState === 'hidden') lock(); };
     document.addEventListener('visibilitychange', onHide);
     return () => document.removeEventListener('visibilitychange', onHide);
-  }, []);
+  }, [lock]);
 
-  // ── Usuario y PIN ─────────────────────────────────────
-  const register = useCallback(async (name, pin) => {
-    const user = { id: newId(), name, email: '', avatarColor: '#6c63ff', bio: '', pinHash: await hashPin(pin) };
+  // ── Usuario (correo) y PIN ────────────────────────────
+  // exact = sin contar el usuario sin correo de la versión anterior
+  const hasAccount = useCallback((email, exact = false) => !!accounts[normEmail(email)] || (!exact && !!accounts['']), []);
+  const hasAnyAccount = useCallback(() => Object.keys(accounts).length > 0, []);
+
+  const register = useCallback(async (email, pin) => {
+    email = normEmail(email);
+    if (accounts[email]) throw new Error('Ya existe un usuario con ese correo.');
+    const user = { id: newId(), name: email.split('@')[0], email, avatarColor: '#6c63ff', bio: '', pinHash: await hashPin(pin) };
     const cats = DEFAULT_CATEGORIES.map(c => ({ ...c, id: newId(), userId: user.id, budget: 0 }));
-    setAccount(user); setTransactions([]); setCategories(cats);
-    writeStore({ user, transactions: [], categories: cats });
-    setCurrentUser(user);
+    accounts[email] = { user, transactions: [], categories: cats };
+    writeStore(accounts);
+    setTransactions([]); setCategories(cats); setCurrentUser(user);
   }, []);
 
-  const unlock = useCallback(async (pin) => {
-    if (!account || (await hashPin(pin)) !== account.pinHash) return false;
-    setCurrentUser(account);
+  const unlock = useCallback(async (email, pin) => {
+    email = normEmail(email);
+    const h = await hashPin(pin);
+    let acc = accounts[email];
+    if (!acc && accounts['']?.user.pinHash === h) {
+      // Usuario de la versión anterior: se queda con este correo
+      acc = { ...accounts[''], user: { ...accounts[''].user, email } };
+      delete accounts['']; accounts[email] = acc; writeStore(accounts);
+    }
+    if (!acc || acc.user.pinHash !== h) return false;
+    setTransactions(acc.transactions); setCategories(acc.categories); setCurrentUser(acc.user);
     return true;
-  }, [account]);
+  }, []);
 
-  const logout = useCallback(() => setCurrentUser(null), []);
+  const logout = lock;
 
   const updateUser = useCallback(async (changes) => {
-    const next = { ...account, ...changes };
+    const next = { ...currentUser, ...changes };
     if (changes.pin) { next.pinHash = await hashPin(changes.pin); delete next.pin; }
-    setAccount(next); setCurrentUser(next);
-  }, [account]);
+    setCurrentUser(next);
+  }, [currentUser]);
 
-  const deleteUser = useCallback(() => {
-    localStorage.removeItem(STORE_KEY);
-    setAccount(null); setCurrentUser(null); setTransactions([]); setCategories([]);
-  }, []);
+  const deleteUser = useCallback((email) => {
+    email = normEmail(email);
+    delete accounts[accounts[email] ? email : '']; // '' = usuario de la versión anterior
+    writeStore(accounts);
+    if (remembered === email) setRemembered('');
+    lock();
+  }, [remembered, setRemembered, lock]);
 
   // ── Transactions ──────────────────────────────────────
   const addTransaction = useCallback(async (tx) => {
@@ -128,7 +165,7 @@ export function AppProvider({ children }) {
   return (
     <AppContext.Provider value={{
       currentUser, transactions, categories, loading,
-      account, register, unlock, logout, updateUser, deleteUser,
+      register, unlock, hasAccount, hasAnyAccount, remembered, setRemembered, logout, updateUser, deleteUser,
       addTransaction, deleteTransaction, updateTransaction,
       addCategory, updateCategory, deleteCategory,
       theme, toggleTheme,
